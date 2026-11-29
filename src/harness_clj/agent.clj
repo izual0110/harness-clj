@@ -27,12 +27,12 @@
             :context-tokens nil})})
 
 (defn load-config
-  "Reads Ollama configuration from a classpath EDN resource."
+  "Reads LLM configuration from a classpath EDN resource."
   ([] (load-config "harness.edn"))
   ([resource-name]
    (if-let [resource (io/resource resource-name)]
      (edn/read-string (slurp resource))
-     (throw (ex-info "Ollama configuration resource not found"
+     (throw (ex-info "LLM configuration resource not found"
                      {:resource resource-name})))))
 
 ;;replace to defonce
@@ -63,9 +63,12 @@
   (let [characters (reduce + 0 (map (comp count str :content) messages))]
     (quot (+ characters 3) 4)))
 
-(defn- response-context-tokens [{:keys [prompt_eval_count eval_count]}]
-  (when (and (nat-int? prompt_eval_count) (nat-int? eval_count))
-    (+ prompt_eval_count eval_count)))
+(defn- response-context-tokens [{:keys [usage]}]
+  (let [{:keys [prompt_tokens completion_tokens total_tokens]} usage]
+    (cond
+      (nat-int? total_tokens) total_tokens
+      (and (nat-int? prompt_tokens) (nat-int? completion_tokens))
+      (+ prompt_tokens completion_tokens))))
 
 (defn- measure-ms [f]
   (let [started (System/nanoTime)

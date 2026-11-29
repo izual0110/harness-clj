@@ -98,4 +98,10 @@
     (is (= ["[tool][Read] {:file-path \"pom.xml\"} · 124104 мс"
             (str (str/join "\n" (range 1 (inc limit))) "\n...")]
            @logged))))
-(ns harness-clj.agent-log-test)
+
+(deftest redact-request-headers-test
+  (doseq [header ["Authorization" "authorization" "Proxy-Authorization" "X-Api-Key" "Cookie"]]
+    (is (= (str header ": [REDACTED]")
+           (#'agent-log/format-request-header header "secret"))))
+  (is (= "Accept: application/json"
+         (#'agent-log/format-request-header "Accept" "application/json"))))

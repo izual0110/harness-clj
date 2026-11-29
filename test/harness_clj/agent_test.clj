@@ -14,16 +14,15 @@
 
 (deftest load-config-test
   (let [config (agent/load-config)
-        {:keys [host timeout-ms model stream think options]} (:ollama config)
+        {:keys [host timeout-ms model parameters]} (:llm config)
         uri (URI/create host)]
     (is (string? (:base-dir config)))
     (is (contains? #{"http" "https"} (.getScheme uri)))
     (is (some? (.getHost uri)))
     (is (pos? timeout-ms))
     (is (string? model))
-    (is (false? stream))
-    (is (false? think))
-    (is (not (contains? options :think)))
+    (is (= "/v1" (.getPath uri)))
+    (is (= "none" (:reasoning_effort parameters)))
     (is (= config (agent/load-config "harness.edn"))))
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"resource not found"
                        (agent/load-config "missing-harness.edn"))))
@@ -268,11 +267,11 @@
                   {:client ::client :system-prompts [{:role "system" :content "Review"}]
                    :tools {:specs []
                            :exec-fn (constantly {:isError false :content "Contents"})}})
-        responses [{:prompt_eval_count 12 :eval_count 3
+        responses [{:usage {:prompt_tokens 12 :completion_tokens 3}
                     :message {:role "assistant"
                               :tool_calls [(read-call {:file-path "one.clj"})
                                            (read-call {:file-path "two.clj"})]}}
-                   {:prompt_eval_count 21 :eval_count 2
+                   {:usage {:prompt_tokens 21 :completion_tokens 2}
                     :message {:role "assistant" :content "Done"}}]
         chat (recording-chat (atom []) responses)
         events (atom [])]
@@ -295,9 +294,9 @@
 
 (deftest send-message-retains-context-tokens-test
   (let [ai-agent (agent/create-agent {:client ::client :system-prompts [] :tools (test-tools {})})
-        responses [{:prompt_eval_count 18 :eval_count 0
+        responses [{:usage {:prompt_tokens 18 :completion_tokens 0}
                     :message {:role "assistant" :content "Hi"}}
-                   {:prompt_eval_count 25
+                   {:usage {:prompt_tokens 25}
                     :message {:role "assistant" :content "Bye"}}]
         counts (atom [])]
     (with-redefs [agent/ai-agent ai-agent
@@ -313,8 +312,8 @@
         contexts (atom [])]
     (with-redefs [agent/ai-agent ai-agent
                   agent-log/request (fn [messages tokens] (swap! contexts conj [messages tokens]))
-                  chat-model/chat (fn [& _] (throw (ex-info "Ollama unavailable" {})))]
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Ollama unavailable"
+                  chat-model/chat (fn [& _] (throw (ex-info "LLM unavailable" {})))]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"LLM unavailable"
                             (agent/send-message "Hello"))))
     (is (= [[[{:role "user" :content "Hello"}] 2]] @contexts))))
 
