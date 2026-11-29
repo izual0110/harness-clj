@@ -11,7 +11,7 @@
 (defn- with-server [status response f]
   (let [requests (atom [])
         server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)]
-    (.createContext server "/api/"
+    (.createContext server "/v1/"
                     (reify HttpHandler
                       (handle [_ exchange]
                         (with-open [exchange exchange]
@@ -20,6 +20,7 @@
                             (swap! requests conj
                                    {:method (.getRequestMethod exchange)
                                     :path (.getPath (.getRequestURI exchange))
+                                    :authorization (.getFirst (.getRequestHeaders exchange) "Authorization")
                                     :raw-body body
                                     :content-type (.getFirst (.getRequestHeaders exchange)
                                                              "Content-Type")
@@ -31,13 +32,10 @@
                               (.write out bytes)))))))
     (.start server)
     (try
-      (let [config {:ollama {:host (str "http://127.0.0.1:" (.getPort (.getAddress server)) "/")
+      (let [config {:llm {:host (str "http://127.0.0.1:" (.getPort (.getAddress server)) "/v1/")
                              :timeout-ms 5000
                              :model "test-model"
-                             :stream false
-                             :think false
-                             :keep_alive "5m"
-                             :options {:temperature 0.8}}}
+                             :parameters {:temperature 0.8}}}
             client (chat-model/create-client config)]
         (try
           (f client requests)
@@ -48,10 +46,10 @@
 
 (deftest create-client-test
   (let [config {:base-dir "."
-                :ollama {:host "http://127.0.0.1:11434"
+                :llm {:host "http://127.0.0.1:11434"
                          :timeout-ms 1234
                          :model "test-model"
-                         :stream false}}
+                         :parameters {}}}
         client (chat-model/create-client config)]
     (try
       (is (= config (:config client)))
@@ -71,100 +69,83 @@
       (is (thrown? java.io.IOException (chat-model/list-models client)))
       (is (= 1 (count @requests))))))
 
+(defn- completion [message]
+  (json/write-str {:choices [{:message message :finish_reason "stop"}]
+                   :usage {:prompt_tokens 12 :completion_tokens 3}}))
+
 (deftest chat-test
-  (with-server 200 "{\"message\":{\"role\":\"assistant\",\"content\":\"Привет!\"},\"done\":true}"
-    (fn [client requests]
-      (let [messages [{:role "system" :content "Be brief"}
-                      {:role "user" :content "Привет 👋"}]
-            tools [{:type "function" :function {:name "weather"}}]
-            body (assoc (get-in client [:config :ollama]) :messages messages :tools tools)]
-        (is (= {:message {:role "assistant" :content "Привет!"} :done true}
-               (chat-model/chat client messages tools)))
-        (is (= [{:method "POST"
-                 :path "/api/chat"
-                 :content-type "application/json"
-                 :raw-body (json/write-str body :escape-unicode false)
-                 :body body}]
-               @requests))))))
-
-(deftest chat-parameters-test
-  (with-server 200 "{}"
-    (fn [client requests]
-      (let [client (update-in client [:config :ollama] merge
-                              {:model "other-model" :keep_alive 0 :format "json"
-                               :options {:temperature 0 :seed 42}
-                               :messages [] :tools []})
-            messages [{:role "user" :content "Hello"}]
-            tools [{:type "function" :function {:name "weather"}}]]
-        (chat-model/chat client messages tools)
-        (let [body (:body (first @requests))]
-          (is (= messages (:messages body)))
-          (is (= tools (:tools body)))
-          (is (= "other-model" (:model body)))
-          (is (= 0 (:keep_alive body)))
-          (is (= "json" (:format body)))
-          (is (= {:temperature 0 :seed 42} (:options body)))
-          (is (false? (:stream body))))))))
-
-(deftest chat-tool-calls-test
-  (let [call {:function {:name "read" :arguments {:path "README.md" :limit 20}}}
-        assistant {:role "assistant" :content "" :tool_calls [call]}
-        response {:message assistant :done true}
-        tools [{:type "function"
-                :function {:name "read" :description "Read a file"
-                           :parameters {:type "object"
-                                        :properties {:path {:type "string"}
-                                                     :limit {:type "integer"}}
-                                        :required ["path"]}}}]
-        messages [{:role "user" :content "Read README.md"}]
-        tool-message {:role "tool" :tool_name "read" :content "1\t# Привет"}]
-    (with-server 200 (json/write-str response :escape-unicode false)
+  (let [message {:role "assistant" :content "Привет!"}]
+    (with-server 200 (completion message)
       (fn [client requests]
-        (let [result (chat-model/chat client messages tools)
-              continuation (conj messages (:message result) tool-message)]
-          (is (= response result))
-          (is (= tools (get-in @requests [0 :body :tools])))
-          (chat-model/chat client continuation tools)
-          (is (= continuation (get-in @requests [1 :body :messages])))
-          (is (= tools (get-in @requests [1 :body :tools]))))))))
+        (let [messages [{:role "user" :content "Привет"}]
+              tools [{:type "function" :function {:name "Read"}}]
+              result (chat-model/chat client messages tools)
+              request (first @requests)]
+          (is (= {:message message :finish_reason "stop"
+                  :usage {:prompt_tokens 12 :completion_tokens 3}} result))
+          (is (= "POST" (:method request)))
+          (is (= "/v1/chat/completions" (:path request)))
+          (is (= "application/json" (:content-type request)))
+          (is (nil? (:authorization request)))
+          (is (= {:model "test-model" :temperature 0.8 :stream false
+                  :messages messages :tools tools} (:body request))))))))
 
-(deftest thinking-parameters-test
-  (with-server 200 "{}"
-    (fn [client requests]
-      (doseq [think [false true]]
-        (chat-model/chat (assoc-in client [:config :ollama :think] think)
-                         [{:role "user" :content "Hello"}] []))
-      (is (= [false true] (mapv #(get-in % [:body :think]) @requests)))
-      (is (every? #(not (contains? (get-in % [:body :options]) :think))
-                  @requests)))))
+(deftest tool-calls-round-trip-test
+  (let [wire-call {:id "call-1" :type "function"
+                   :function {:name "Read" :arguments "{\"file-path\":\"README.md\"}"}}
+        assistant {:role "assistant" :content nil :tool_calls [wire-call]}
+        tools [{:type "function" :function {:name "Read"}}]]
+    (with-server 200 (completion assistant)
+      (fn [client requests]
+        (let [messages [{:role "user" :content "Read README"}]
+              result (chat-model/chat client messages tools)
+              normalized (:message result)
+              tool-message {:role "tool" :tool_name "Read" :tool_call_id "call-1"
+                            :content "README"}]
+          (is (= {:file-path "README.md"}
+                 (get-in normalized [:tool_calls 0 :function :arguments])))
+          (chat-model/chat client (conj messages normalized tool-message) tools)
+          (let [body (:body (second @requests))]
+            (is (= tools (:tools body)))
+            (is (= [wire-call] (get-in body [:messages 1 :tool_calls])))
+            (is (= (dissoc tool-message :tool_name) (get-in body [:messages 2])))))))))
 
-(deftest list-models-test
-  (with-server 200 "{\"models\":[{\"name\":\"llama3.2:latest\"}]}"
+(deftest list-models-and-auth-test
+  (with-server 200 "{\"data\":[{\"id\":\"test-model\"}]}"
     (fn [client requests]
-      (is (= {:models [{:name "llama3.2:latest"}]} (chat-model/list-models client)))
+      (is (= {:data [{:id "test-model"}]}
+             (chat-model/list-models (assoc client :api-key "test-key"))))
       (is (= "GET" (:method (first @requests))))
-      (is (= "/api/tags" (:path (first @requests))))
-      (is (nil? (:body (first @requests)))))))
-
-(deftest list-models-ignores-chat-parameters-test
-  (with-server 200 "{\"models\":[]}"
-    (fn [client requests]
-      (is (= {:models []}
-             (chat-model/list-models (assoc-in client [:config :ollama :stream] true))))
+      (is (= "/v1/models" (:path (first @requests))))
+      (is (= "Bearer test-key" (:authorization (first @requests))))
       (is (nil? (:body (first @requests)))))))
 
 (deftest errors-test
-  (doseq [[status body] [[404 "{\"error\":\"model not found\"}"]
+  (doseq [[status body] [[429 "{\"error\":{\"message\":\"rate limit\"}}"]
                          [502 "Bad Gateway"]]]
     (testing (str "HTTP " status)
       (with-server status body
         (fn [client _]
-          (let [error (try (chat-model/chat client [{:role "user" :content "Hello"}] [])
+          (let [error (try (chat-model/chat client [] [])
                            (catch clojure.lang.ExceptionInfo e e))]
             (is (instance? clojure.lang.ExceptionInfo error))
             (is (= status (:status (ex-data error))))
             (is (= body (:body (ex-data error)))))))))
-  (with-server 200 "{\"error\":\"generation failed\"}"
+  (with-server 200 "{\"error\":{\"message\":\"generation failed\"}}"
     (fn [client _]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"generation failed"
-                           (chat-model/chat client [{:role "user" :content "Hello"}] []))))))
+                            (chat-model/chat client [] [])))))
+  (with-server 200 "{\"choices\":[]}"
+    (fn [client _]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no assistant message"
+                            (chat-model/chat client [] []))))))
+
+(deftest chat-parameters-test
+  (with-server 200 (completion {:role "assistant" :content "Done"})
+    (fn [client requests]
+      (chat-model/chat (assoc-in client [:config :llm :parameters]
+                                 {:temperature 0 :reasoning_effort "none" :stream true})
+                       [] [])
+      (is (= {:model "test-model" :temperature 0 :reasoning_effort "none"
+              :stream false :messages []}
+             (:body (first @requests)))))))

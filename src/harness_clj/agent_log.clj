@@ -61,19 +61,24 @@
                              (apply format message args)
                              message)))))
 
-(defn debug-ollama-request [^HttpRequest request request-body]
+(defn- format-request-header [header value]
+  (str header ": " (if (contains? #{"authorization" "proxy-authorization" "x-api-key" "cookie"}
+                                    (str/lower-case header))
+                     "[REDACTED]" value)))
+
+(defn debug-http-request [^HttpRequest request request-body]
   (when (.isDebugEnabled logger debug-marker)
     (.debug logger debug-marker
-            (block "debug · ollama request" (str (.method request) " " (.uri request) "\n"
+            (block "debug · HTTP request" (str (.method request) " " (.uri request) "\n"
                 (str/join "\n"
-                          (for [[header values] (.map (.headers request)) value values] (str header ": " value))) "\n\n"
+                          (for [[header values] (.map (.headers request)) value values] (format-request-header header value))) "\n\n"
                 (or request-body "")))))
   request)
 
-(defn debug-ollama-response [^HttpResponse response]
+(defn debug-http-response [^HttpResponse response]
   (when (.isDebugEnabled logger debug-marker)
     (.debug logger debug-marker
-           (block "debug · ollama response" (str (str/join "\n"
+           (block "debug · HTTP response" (str (str/join "\n"
                           (for [[header values] (.map (.headers response)) value values] (str header ": " value))) "\n\n"
                 (or (.body response) "")))))
   response)
