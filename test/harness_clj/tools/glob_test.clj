@@ -261,9 +261,9 @@
                          (UncheckedIOException. (IOException. "simulated lazy walk failure"))]]
           (testing (.getSimpleName (class failure))
             (let [provider (proxy [FileSystemProvider] []
-                             (readAttributes [path attribute-type options]
+                             (readAttributes [_path _attribute-type options]
                                (Files/readAttributes directory BasicFileAttributes options))
-                             (newDirectoryStream [path filter]
+                             (newDirectoryStream [_path _filter]
                                (throw failure)))
                   filesystem (proxy [FileSystem] []
                                (provider [] provider)
