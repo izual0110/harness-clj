@@ -1,6 +1,6 @@
 FROM eclipse-temurin:27-jdk-alpine
 
-ARG CLOJURE_CLI_VERSION=1.12.6.1673
+ARG CLOJURE_CLI_VERSION=1.12.8.1686
 
 RUN apk add --no-cache bash ca-certificates \
     && apk add --no-cache --virtual .clojure-install curl tar gzip coreutils \
