@@ -9,7 +9,7 @@ ENV JAVA_HOME=/opt/java/openjdk
 ENV PATH="${JAVA_HOME}/bin:${PATH}"
 RUN java --version && javac --version
 
-ARG CLOJURE_VERSION=1.12.6.1673
+ARG CLOJURE_VERSION=1.12.8.1686
 RUN curl -fsSL -o /tmp/linux-install.sh \
       "https://github.com/clojure/brew-install/releases/download/${CLOJURE_VERSION}/linux-install.sh" \
     && cd /tmp \
